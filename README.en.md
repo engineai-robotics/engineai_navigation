@@ -41,7 +41,7 @@ The repository has two parts: `training/` covers Isaac Lab training and ONNX exp
 | --- | --- |
 | [`training/`](training/) | Isaac Lab tasks, SRU training framework, train / export scripts |
 | [`ros/src/deployment/`](ros/src/deployment/) | Real-robot deployment. Validated on PM01 + Livox Mid-360 |
-| [`ros/src/simulation/`](ros/src/simulation/) | Gazebo simulation. `rl_nav` and `rl_walking` differ from the real-robot code |
+| [`ros/src/simulation/`](ros/src/simulation/) | Gazebo simulation. Includes `simulator`, `rl_nav`, and `rl_walking`; these differ from the real-robot code |
 
 ```text
 engineai_navigation_opensource/
@@ -65,6 +65,7 @@ engineai_navigation_opensource/
     │   ├── rl_nav/rl_nav_policy           
     │   └── Super-LIO-ros2/                
     ├── src/simulation/
+    │   ├── simulator/                     # Gazebo PM01 simulation
     │   ├── rl_nav/mid360_preprocessor
     │   ├── rl_nav/rl_nav_policy
     │   └── rl_walking/                   
@@ -145,10 +146,16 @@ WANDB_MODE=disabled python scripts/nav/play.py --task Isaac-Navigation-PPO-PM01-
 
 ### Dependencies
 
-Shared dependencies: ROS 2 Humble, `libgoogle-glog-dev`, `libtbb-dev`, Eigen, PCL, yaml-cpp, NumPy, ONNX Runtime.
+Shared dependencies: ROS 2 Humble, glog, TBB, Eigen, PCL, yaml-cpp, NumPy, OpenCV, and ONNX Runtime. Simulation also needs Gazebo Classic and ros2_control:
 
 ```bash
-sudo apt install libgoogle-glog-dev libtbb-dev libyaml-cpp-dev
+sudo apt install libgoogle-glog-dev libtbb-dev libeigen3-dev libpcl-dev \
+  libyaml-cpp-dev python3-pip python3-numpy python3-opencv \
+  ros-humble-pcl-conversions ros-humble-tf2-eigen \
+  ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control \
+  ros-humble-ros2-control ros-humble-ros2-controllers ros-humble-xacro \
+  ros-humble-joy
+python3 -m pip install --user onnxruntime
 python3 -c "import numpy, onnxruntime"
 ```
 
@@ -188,21 +195,20 @@ source install/simulation/setup.bash
 
 ### Simulation
 
-Run these from `ros/`. In each new terminal, source Humble first, then the SDK workspace that provides `simulator`, then this repository's simulation overlay.
+Run these from `ros/`. In each new terminal, source Humble first, then this repository's simulation overlay. The Gazebo PM01 package `simulator` lives at `ros/src/simulation/simulator/` and is built with the simulation workspace.
 
 **1. Start the simulation**
 
 ```bash
 cd ros
 source /opt/ros/humble/setup.bash
-source /path/to/sdk_ws/install/setup.bash   # EngineAI SDK simulator package
 source install/simulation/setup.bash
 ros2 launch rl_nav_policy pm01_rl_nav_sim.launch.py
 # maze obstacle world
 # ros2 launch rl_nav_policy pm01_rl_nav_sim.launch.py world:=ground.world
 ```
 
-This launch starts Gazebo, the walking controller, simulated Mid360, point-cloud preprocessing, and the navigation policy. After Gazebo opens, the robot is lying down; reset it to standing first:
+This launch starts Gazebo, the walking controller, simulated Mid360, point-cloud preprocessing, and the navigation policy. After Gazebo opens and finishes initializing the controllers, reset the robot to the standing pose before navigation. Use the same service again if the robot falls:
 
 ```bash
 ros2 service call /pm01/reset_stand std_srvs/srv/Empty "{}"
@@ -210,9 +216,12 @@ ros2 service call /pm01/reset_stand std_srvs/srv/Empty "{}"
 
 **2. Start Super-LIO odometry**
 
-In the same terminal, launch directly. A new terminal must repeat `cd ros` and the three `source` commands above.
+The simulation launch keeps the first terminal occupied, so open a new terminal:
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/simulation/setup.bash
 ros2 launch super_lio Livox_mid360.py rviz:=true
 # save the map on exit
 # ros2 launch super_lio Livox_mid360.py rviz:=true save_map:=true
@@ -222,7 +231,7 @@ Maps are written to `ros/src/deployment/Super-LIO-ros2/src/super_lio/map/` by de
 
 **3. Send a navigation goal**
 
-In RViz, use **2D Goal Pose** to publish `/goal_pose`. Or:
+In RViz, use **2D Goal Pose** to publish `/goal_pose`. Alternatively, run this in another terminal with the simulation overlay sourced:
 
 ```bash
 ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
@@ -238,6 +247,8 @@ ros2 service call /rl_nav_policy/set_policy_enabled std_srvs/srv/SetBool "{data:
 
 ### Real Robot
 
+Run the following three launches in separate terminals. In each new terminal, enter `ros/`, then source Humble and the deployment overlay.
+
 **1. Start the LiDAR**
 
 ```bash
@@ -251,6 +262,10 @@ ros2 launch livox_ros_driver2 msg_MID360_launch.py
 **2. Start Super-LIO odometry**
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/deployment/setup.bash
+
 ros2 launch super_lio Livox_mid360.py
 # ros2 launch super_lio Livox_mid360.py save_map:=true
 ```
@@ -258,9 +273,15 @@ ros2 launch super_lio Livox_mid360.py
 **3. Navigate**
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/deployment/setup.bash
+
 ros2 launch rl_nav_policy pm01_rl_nav_deploy.launch.py
 # ros2 launch rl_nav_policy pm01_rl_nav_deploy.launch.py rviz:=false
 ```
+
+The navigation policy publishes `/cmd_vel`. On the real robot, enter a walking mode and start **Body Velocity Control** as described in [engineai_ros2_workspace](https://github.com/engineai-robotics/engineai_ros2_workspace), so the onboard walking policy can execute those velocity commands.
 
 RViz opens by default with [`ros/src/deployment/rl_nav/rl_nav_policy/rviz/myconfig.rviz`](ros/src/deployment/rl_nav/rl_nav_policy/rviz/myconfig.rviz): Fixed Frame is `world`, and **2D Goal Pose** publishes to `/goal_pose`.
 

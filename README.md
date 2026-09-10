@@ -41,7 +41,7 @@
 | --- | --- |
 | [`training/`](training/) | Isaac Lab 任务、SRU 训练框架、训练 / 导出脚本 |
 | [`ros/src/deployment/`](ros/src/deployment/) | 真机部署。已在 PM01 + Livox Mid-360 上验证 |
-| [`ros/src/simulation/`](ros/src/simulation/) | Gazebo仿真。`rl_nav`、`rl_walking` 与真机代码不同 |
+| [`ros/src/simulation/`](ros/src/simulation/) | Gazebo仿真。含 `simulator`、`rl_nav`、`rl_walking`，与真机代码不同 |
 
 ```text
 engineai_navigation_opensource/
@@ -65,6 +65,7 @@ engineai_navigation_opensource/
     │   ├── rl_nav/rl_nav_policy           
     │   └── Super-LIO-ros2/                
     ├── src/simulation/
+    │   ├── simulator/                     # Gazebo PM01 仿真
     │   ├── rl_nav/mid360_preprocessor
     │   ├── rl_nav/rl_nav_policy
     │   └── rl_walking/                   
@@ -145,10 +146,16 @@ WANDB_MODE=disabled python scripts/nav/play.py --task Isaac-Navigation-PPO-PM01-
 
 ### 依赖
 
-共同依赖：ROS 2 Humble、`libgoogle-glog-dev`、`libtbb-dev`、Eigen、PCL、yaml-cpp、NumPy、ONNX Runtime。
+共同依赖：ROS 2 Humble、glog、TBB、Eigen、PCL、yaml-cpp、NumPy、OpenCV 和 ONNX Runtime。仿真额外需要 Gazebo Classic 与 ros2_control：
 
 ```bash
-sudo apt install libgoogle-glog-dev libtbb-dev libyaml-cpp-dev
+sudo apt install libgoogle-glog-dev libtbb-dev libeigen3-dev libpcl-dev \
+  libyaml-cpp-dev python3-pip python3-numpy python3-opencv \
+  ros-humble-pcl-conversions ros-humble-tf2-eigen \
+  ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control \
+  ros-humble-ros2-control ros-humble-ros2-controllers ros-humble-xacro \
+  ros-humble-joy
+python3 -m pip install --user onnxruntime
 python3 -c "import numpy, onnxruntime"
 ```
 
@@ -188,21 +195,20 @@ source install/simulation/setup.bash
 
 ### 仿真
 
-在 `ros/` 下执行。每个新终端都要先 source Humble，再 source 提供 `simulator` 的 SDK，最后 source 本仓库的 simulation overlay。
+在 `ros/` 下执行。每个新终端都要先 source Humble，再 source 本仓库的 simulation overlay。Gazebo PM01 仿真包 `simulator` 已包含在 `ros/src/simulation/simulator/`，随仿真工作空间一起编译。
 
 **1. 启动仿真环境**
 
 ```bash
 cd ros
 source /opt/ros/humble/setup.bash
-source /path/to/sdk_ws/install/setup.bash   # EngineAI SDK 的 simulator 包
 source install/simulation/setup.bash
 ros2 launch rl_nav_policy pm01_rl_nav_sim.launch.py
 # 迷宫障碍环境
 # ros2 launch rl_nav_policy pm01_rl_nav_sim.launch.py world:=ground.world
 ```
 
-该 launch 会启动 Gazebo、行走控制器、仿真 Mid360、点云预处理和导航策略。Gazebo 开启后机器人处于倒地状态，先复位到站立：
+该 launch 会启动 Gazebo、行走控制器、仿真 Mid360、点云预处理和导航策略。Gazebo 开启并完成控制器初始化后，先调用以下服务将机器人复位到站立姿态；机器人之后跌倒时也可再次调用：
 
 ```bash
 ros2 service call /pm01/reset_stand std_srvs/srv/Empty "{}"
@@ -210,9 +216,12 @@ ros2 service call /pm01/reset_stand std_srvs/srv/Empty "{}"
 
 **2. 开启 Super-LIO 里程计**
 
-同一终端可直接 launch。新终端需先重复上面的 `cd ros` 和三行 `source`。
+仿真 launch 会持续占用第一个终端，因此请新开终端：
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/simulation/setup.bash
 ros2 launch super_lio Livox_mid360.py rviz:=true
 # 退出时保存地图
 # ros2 launch super_lio Livox_mid360.py rviz:=true save_map:=true
@@ -222,7 +231,7 @@ ros2 launch super_lio Livox_mid360.py rviz:=true
 
 **3. 发导航目标**
 
-在 RViz 中用 **2D Goal Pose** 发布 `/goal_pose`。或：
+在 RViz 中用 **2D Goal Pose** 发布 `/goal_pose`。也可再开一个已 source simulation overlay 的终端执行：
 
 ```bash
 ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
@@ -238,6 +247,8 @@ ros2 service call /rl_nav_policy/set_policy_enabled std_srvs/srv/SetBool "{data:
 
 ### 真机
 
+以下三个 launch 需分别在独立终端运行；每个新终端都要进入 `ros/`，并依次 source Humble 和 deployment overlay。
+
 **1. 打开雷达**
 
 ```bash
@@ -251,6 +262,10 @@ ros2 launch livox_ros_driver2 msg_MID360_launch.py
 **2. 开启 Super-LIO 里程计**
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/deployment/setup.bash
+
 ros2 launch super_lio Livox_mid360.py
 # ros2 launch super_lio Livox_mid360.py save_map:=true
 ```
@@ -258,9 +273,15 @@ ros2 launch super_lio Livox_mid360.py
 **3. 导航**
 
 ```bash
+cd ros
+source /opt/ros/humble/setup.bash
+source install/deployment/setup.bash
+
 ros2 launch rl_nav_policy pm01_rl_nav_deploy.launch.py
 # ros2 launch rl_nav_policy pm01_rl_nav_deploy.launch.py rviz:=false
 ```
+
+导航策略发布 `/cmd_vel`。真机需先进入行走模式，并按 [engineai_ros2_workspace](https://github.com/engineai-robotics/engineai_ros2_workspace) 的 **Body Velocity Control** 示例打开机体速度控制，底层行走策略才会执行该速度指令。
 
 默认用 [`ros/src/deployment/rl_nav/rl_nav_policy/rviz/myconfig.rviz`](ros/src/deployment/rl_nav/rl_nav_policy/rviz/myconfig.rviz) 打开 RViz：Fixed Frame 为 `world`，**2D Goal Pose** 发到 `/goal_pose`。
 
